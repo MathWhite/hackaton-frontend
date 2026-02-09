@@ -4,17 +4,22 @@ import Icon from '@mdi/react';
 import { 
   mdiArrowLeft, 
   mdiLock, 
+  mdiLockOpen,
   mdiContentSave, 
   mdiCheckCircle, 
   mdiFileDocument, 
   mdiVideo, 
   mdiLink, 
   mdiPaperclip,
-  mdiDownload 
+  mdiDownload,
+  mdiAccountPlus,
+  mdiDelete,
+  mdiAccountGroup
 } from '@mdi/js';
 import Navbar from '../components/Navbar';
 import { atividadeService } from '../services/atividadeService';
 import { respostaService } from '../services/respostaService';
+import { inscricaoService } from '../services/inscricaoService';
 import { useAuth } from '../contexts/AuthContext';
 
 export default function DetalhesAtividade() {
@@ -24,12 +29,18 @@ export default function DetalhesAtividade() {
   const [atividade, setAtividade] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [abaAtiva, setAbaAtiva] = useState('atividade'); // 'atividade', 'detalhes' ou 'entregas'
+  const [abaAtiva, setAbaAtiva] = useState('atividade'); // 'atividade', 'detalhes', 'entregas' ou 'inscricoes'
   const [respostas, setRespostas] = useState({}); // Armazena respostas do usuário
   const [enviando, setEnviando] = useState(false);
   const [mensagemSucesso, setMensagemSucesso] = useState('');
   const [mostrarConfirmacao, setMostrarConfirmacao] = useState(false);
   const [respostaEnviada, setRespostaEnviada] = useState(false); // Controla se o aluno já enviou
+  
+  // Estados para inscrições
+  const [inscricoes, setInscricoes] = useState([]);
+  const [loadingInscricoes, setLoadingInscricoes] = useState(false);
+  const [emailsParaAdicionar, setEmailsParaAdicionar] = useState('');
+  const [alternandoStatus, setAlternandoStatus] = useState(false);
 
   // Mock de entregas (substituir por chamada real à API quando implementada)
   const [entregas] = useState([
@@ -151,6 +162,107 @@ export default function DetalhesAtividade() {
     }
   };
 
+  const carregarInscricoes = async () => {
+    if (!atividade || !isProfessor()) return;
+    
+    try {
+      setLoadingInscricoes(true);
+      const atividadeId = atividade._id || atividade.id;
+      const response = await inscricaoService.listar(atividadeId);
+      console.log('Inscrições:', response);
+      const data = Array.isArray(response) ? response : (response.inscricoes || []);
+      setInscricoes(data);
+    } catch (err) {
+      console.error('Erro ao carregar inscrições:', err);
+      setError('Erro ao carregar inscrições');
+    } finally {
+      setLoadingInscricoes(false);
+    }
+  };
+
+  const handleAdicionarInscricoes = async () => {
+    if (!emailsParaAdicionar.trim()) {
+      setError('Digite pelo menos um email');
+      return;
+    }
+
+    try {
+      setLoadingInscricoes(true);
+      setError('');
+      
+      // Separar emails por vírgula ou espaço
+      const emails = emailsParaAdicionar
+        .split(/[,\s]+/)
+        .map(e => e.trim())
+        .filter(e => e);
+
+      const atividadeId = atividade._id || atividade.id;
+      await inscricaoService.criar(atividadeId, emails);
+      
+      setEmailsParaAdicionar('');
+      setMensagemSucesso(`${emails.length} aluno(s) inscrito(s) com sucesso!`);
+      setTimeout(() => setMensagemSucesso(''), 3000);
+      
+      await carregarInscricoes();
+    } catch (err) {
+      console.error('Erro ao adicionar inscrições:', err);
+      setError(err.response?.data?.mensagem || 'Erro ao adicionar inscrições');
+    } finally {
+      setLoadingInscricoes(false);
+    }
+  };
+
+  const handleRemoverInscricao = async (inscricaoId) => {
+    if (!window.confirm('Tem certeza que deseja remover esta inscrição?')) return;
+
+    try {
+      setLoadingInscricoes(true);
+      const atividadeId = atividade._id || atividade.id;
+      await inscricaoService.remover(inscricaoId, atividadeId);
+      
+      setMensagemSucesso('Inscrição removida com sucesso!');
+      setTimeout(() => setMensagemSucesso(''), 3000);
+      
+      await carregarInscricoes();
+    } catch (err) {
+      console.error('Erro ao remover inscrição:', err);
+      setError(err.response?.data?.mensagem || 'Erro ao remover inscrição');
+    } finally {
+      setLoadingInscricoes(false);
+    }
+  };
+
+  const handleAlternarStatusAtividade = async () => {
+    try {
+      setAlternandoStatus(true);
+      const atividadeId = atividade._id || atividade.id;
+      const novoStatus = !atividade.finalizado;
+      
+      await atividadeService.atualizar(atividadeId, {
+        finalizado: novoStatus
+      });
+      
+      setAtividade({
+        ...atividade,
+        finalizado: novoStatus
+      });
+      
+      setMensagemSucesso(`Atividade ${novoStatus ? 'fechada' : 'aberta'} com sucesso!`);
+      setTimeout(() => setMensagemSucesso(''), 3000);
+    } catch (err) {
+      console.error('Erro ao alternar status:', err);
+      setError('Erro ao alternar status da atividade');
+    } finally {
+      setAlternandoStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (atividade && abaAtiva === 'inscricoes' && isProfessor()) {
+      carregarInscricoes();
+    }
+  }, [abaAtiva, atividade]);
+
   const tipoLabels = {
     avaliativa: 'Avaliação',
     pratica: 'Prática',
@@ -227,14 +339,8 @@ export default function DetalhesAtividade() {
   };
 
   const handleEnviarRespostas = async () => {
-    // Para alunos, mostrar popup de confirmação primeiro
-    if (!isProfessor()) {
-      setMostrarConfirmacao(true);
-      return;
-    }
-
-    // Para professores, executar o fluxo antigo
-    await executarEnvioRespostas();
+    // Mostrar popup de confirmação para todos (professores e alunos)
+    setMostrarConfirmacao(true);
   };
 
   const executarEnvioRespostas = async () => {
@@ -378,13 +484,23 @@ export default function DetalhesAtividade() {
               <p className="text-gray-600 mt-1">{atividade.disciplina} - {atividade.serie}</p>
             </div>
             {isProfessor() && (
-              <button
-                onClick={handleExportar}
-                className="btn-secondary flex items-center gap-2"
-              >
-                <Icon path={mdiDownload} size={0.8} />
-                Exportar Atividade
-              </button>
+              <div className="flex gap-3">
+                <button
+                  onClick={handleAlternarStatusAtividade}
+                  disabled={alternandoStatus}
+                  className={`btn-${atividade.finalizado ? 'secondary' : 'primary'} flex items-center gap-2 disabled:opacity-50`}
+                >
+                  <Icon path={atividade.finalizado ? mdiLockOpen : mdiLock} size={0.8} />
+                  {alternandoStatus ? 'Alterando...' : (atividade.finalizado ? 'Abrir Atividade' : 'Fechar Atividade')}
+                </button>
+                <button
+                  onClick={handleExportar}
+                  className="btn-secondary flex items-center gap-2"
+                >
+                  <Icon path={mdiDownload} size={0.8} />
+                  Exportar
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -413,16 +529,29 @@ export default function DetalhesAtividade() {
               Detalhes da Atividade
             </button>
             {isProfessor() && (
-              <button
-                onClick={() => setAbaAtiva('entregas')}
-                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
-                  abaAtiva === 'entregas'
-                    ? 'border-primary-600 text-primary-600'
-                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-                }`}
-              >
-                Entregas ({stats.totalEntregas}/{stats.totalAlunos})
-              </button>
+              <>
+                <button
+                  onClick={() => setAbaAtiva('entregas')}
+                  className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
+                    abaAtiva === 'entregas'
+                      ? 'border-primary-600 text-primary-600'
+                      : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  Entregas ({stats.totalEntregas}/{stats.totalAlunos})
+                </button>
+                <button
+                  onClick={() => setAbaAtiva('inscricoes')}
+                  className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors flex items-center gap-2 ${
+                    abaAtiva === 'inscricoes'
+                      ? 'border-primary-600 text-primary-600'
+                      : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  <Icon path={mdiAccountGroup} size={0.7} />
+                  Inscrições ({inscricoes.length})
+                </button>
+              </>
             )}
           </nav>
         </div>
@@ -791,15 +920,123 @@ export default function DetalhesAtividade() {
             </div>
           </div>
         )}
+
+        {/* Aba de Inscrições */}
+{abaAtiva === 'inscricoes' && isProfessor() && (
+          <div className="space-y-6">
+            {/* Formulário para Adicionar Inscrições */}
+            <div className="card">
+              <h2 className="text-xl font-semibold text-gray-900 mb-4">Adicionar Alunos</h2>
+              <p className="text-sm text-gray-600 mb-4">
+                Inscreva alunos nesta atividade informando seus emails (separados por vírgula ou espaço)
+              </p>
+              
+              <div className="flex gap-3">
+                <input
+                  type="text"
+                  value={emailsParaAdicionar}
+                  onChange={(e) => setEmailsParaAdicionar(e.target.value)}
+                  placeholder="email1@exemplo.com, email2@exemplo.com"
+                  className="input-field flex-1"
+                  disabled={loadingInscricoes}
+                />
+                <button
+                  onClick={handleAdicionarInscricoes}
+                  disabled={loadingInscricoes || !emailsParaAdicionar.trim()}
+                  className="btn-primary flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Icon path={mdiAccountPlus} size={0.8} />
+                  {loadingInscricoes ? 'Adicionando...' : 'Adicionar'}
+                </button>
+              </div>
+            </div>
+
+            {/* Lista de Alunos Inscritos */}
+            <div className="card">
+              <h2 className="text-xl font-semibold text-gray-900 mb-4">
+                Alunos Inscritos ({inscricoes.length})
+              </h2>
+
+              {loadingInscricoes && inscricoes.length === 0 ? (
+                <div className="text-center py-8">
+                  <p className="text-gray-600">Carregando inscrições...</p>
+                </div>
+              ) : inscricoes.length === 0 ? (
+                <div className="text-center py-8">
+                  <Icon path={mdiAccountGroup} size={3} className="mx-auto text-gray-400 mb-4" />
+                  <p className="text-gray-600">Nenhum aluno inscrito ainda</p>
+                  <p className="text-sm text-gray-500 mt-2">
+                    Use o formulário acima para adicionar alunos
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Nome
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Email
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Data de Inscrição
+                        </th>
+                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Ações
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-gray-200">
+                      {inscricoes.map((inscricao) => (
+                        <tr key={inscricao._id || inscricao.id}>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm font-medium text-gray-900">
+                              {inscricao.aluno?.nome || inscricao.alunoNome || 'N/A'}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-500">
+                              {inscricao.aluno?.email || inscricao.alunoEmail || 'N/A'}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-900">
+                              {inscricao.criadoEm 
+                                ? new Date(inscricao.criadoEm).toLocaleDateString('pt-BR')
+                                : '-'}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <button
+                              onClick={() => handleRemoverInscricao(inscricao._id || inscricao.id)}
+                              disabled={loadingInscricoes}
+                              className="text-red-600 hover:text-red-900 disabled:opacity-50"
+                            >
+                              <Icon path={mdiDelete} size={0.8} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Modal de Confirmação para Alunos */}
+      {/* Modal de Confirmação */}
       {mostrarConfirmacao && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg max-w-md w-full p-6">
             <h3 className="text-xl font-bold text-gray-900 mb-4">Confirmar Envio</h3>
             <p className="text-gray-700 mb-6">
-              Você não poderá mais editar suas respostas depois de enviado. Deseja continuar?
+              {isProfessor() 
+                ? 'Você não poderá mais editar suas respostas depois de enviado. Deseja continuar?'
+                : 'Você não poderá mais editar suas respostas depois de enviado. Deseja continuar?'}
             </p>
             <div className="flex gap-3 justify-end">
               <button

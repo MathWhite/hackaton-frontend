@@ -1,22 +1,25 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Icon from '@mdi/react';
-import { mdiUpload, mdiPlus } from '@mdi/js';
+import { mdiUpload, mdiPlus, mdiMagnify } from '@mdi/js';
 import Navbar from '../components/Navbar';
 import AtividadeCard from '../components/AtividadeCard';
 import AtividadeModal from '../components/AtividadeModal';
 import { atividadeService } from '../services/atividadeService';
+import { useAuth } from '../contexts/AuthContext';
 
 export default function DashboardProfessor() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [atividades, setAtividades] = useState([]);
+  const [atividadesPublicas, setAtividadesPublicas] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingPublicas, setLoadingPublicas] = useState(true);
   const [error, setError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [atividadeEditando, setAtividadeEditando] = useState(null);
   const [filtros, setFiltros] = useState({
-    disciplina: '',
-    serie: '',
+    busca: '',
     status: '',
   });
   const [stats, setStats] = useState({
@@ -27,22 +30,67 @@ export default function DashboardProfessor() {
   });
 
   useEffect(() => {
-    carregarAtividades();
+    if (user) {
+      carregarAtividades();
+      carregarAtividadesPublicas();
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user) {
+      carregarAtividades();
+    }
   }, [filtros]);
 
   const carregarAtividades = async () => {
     try {
       setLoading(true);
       setError('');
-      const response = await atividadeService.listar(filtros);
+      
+      if (!user) {
+        setLoading(false);
+        return;
+      }
+      
+      // Buscar todas as atividades e filtrar no frontend pelo professorId
+      const response = await atividadeService.listar({});
       console.log('Resposta da API:', response);
+      
       // Garantir que sempre tenhamos um array
       let data = Array.isArray(response) ? response : (response.data || response.atividades || []);
+      
       // Normalizar IDs: garantir que todas atividades tenham _id
       data = data.map(atividade => ({
         ...atividade,
         _id: atividade._id || atividade.id
       })).filter(a => a._id); // Remover atividades sem ID
+      
+      // Filtrar pelo professorId do usuário logado
+      const professorId = user._id || user.id || user.userId;
+      if (professorId) {
+        data = data.filter(atividade => {
+          const atividadeProfessorId = atividade.professorId || atividade.professor;
+          return atividadeProfessorId === professorId || atividadeProfessorId === professorId.toString();
+        });
+      }
+      
+      // Filtrar por status se especificado
+      if (filtros.status) {
+        data = data.filter(atividade => atividade.status === filtros.status);
+      }
+      
+      // Filtrar por busca no frontend
+      if (filtros.busca) {
+        const termoBusca = filtros.busca.toLowerCase();
+        data = data.filter(atividade => 
+          atividade.titulo?.toLowerCase().includes(termoBusca) ||
+          atividade.descricao?.toLowerCase().includes(termoBusca) ||
+          atividade.disciplina?.toLowerCase().includes(termoBusca) ||
+          atividade.serie?.toLowerCase().includes(termoBusca) ||
+          atividade.objetivo?.toLowerCase().includes(termoBusca)
+        );
+      }
+      
       console.log('Atividades processadas:', data);
       setAtividades(data);
       calcularStats(data);
@@ -51,6 +99,53 @@ export default function DashboardProfessor() {
       console.error('Erro ao carregar:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const carregarAtividadesPublicas = async () => {
+    try {
+      setLoadingPublicas(true);
+      
+      if (!user) {
+        setLoadingPublicas(false);
+        return;
+      }
+      
+      // Buscar todas as atividades da API
+      const response = await atividadeService.listar({});
+      console.log('Resposta da API (Públicas):', response);
+      
+      let data = Array.isArray(response) ? response : (response.data || response.atividades || []);
+      
+      data = data.map(atividade => ({
+        ...atividade,
+        _id: atividade._id || atividade.id
+      })).filter(a => a._id);
+      
+      console.log('Todas atividades antes do filtro:', data);
+      
+      // Filtrar apenas atividades públicas
+      data = data.filter(atividade => atividade.isPublica === true);
+      console.log('Atividades públicas (isPublica=true):', data);
+      
+      // Filtrar para excluir as atividades do professor atual
+      const professorId = user._id || user.id || user.userId;
+      console.log('ID do professor logado:', professorId);
+      
+      if (professorId) {
+        data = data.filter(atividade => {
+          const atividadeProfessorId = atividade.professorId || atividade.professor;
+          console.log('Comparando:', atividadeProfessorId, '!==', professorId);
+          return atividadeProfessorId !== professorId && atividadeProfessorId !== professorId.toString();
+        });
+      }
+      
+      console.log('Atividades públicas de outros professores:', data);
+      setAtividadesPublicas(data);
+    } catch (err) {
+      console.error('Erro ao carregar atividades públicas:', err);
+    } finally {
+      setLoadingPublicas(false);
     }
   };
 
@@ -173,8 +268,7 @@ export default function DashboardProfessor() {
 
   const limparFiltros = () => {
     setFiltros({
-      disciplina: '',
-      serie: '',
+      busca: '',
       status: '',
     });
   };
@@ -237,24 +331,22 @@ export default function DashboardProfessor() {
 
         {/* Filtros */}
         <div className="card mb-8">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4">Filtros</h2>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <input
-              type="text"
-              name="disciplina"
-              value={filtros.disciplina}
-              onChange={handleFiltroChange}
-              placeholder="Disciplina"
-              className="input-field"
-            />
-            <input
-              type="text"
-              name="serie"
-              value={filtros.serie}
-              onChange={handleFiltroChange}
-              placeholder="Série"
-              className="input-field"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="md:col-span-2 relative">
+              <Icon 
+                path={mdiMagnify} 
+                size={1} 
+                className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"
+              />
+              <input
+                type="text"
+                name="busca"
+                value={filtros.busca}
+                onChange={handleFiltroChange}
+                placeholder="Pesquisar por título, descrição, disciplina, série..."
+                className="input-field pl-10"
+              />
+            </div>
             <select
               name="status"
               value={filtros.status}
@@ -265,12 +357,6 @@ export default function DashboardProfessor() {
               <option value="rascunho">Rascunho</option>
               <option value="publicada">Publicada</option>
             </select>
-            <button
-              onClick={limparFiltros}
-              className="btn-secondary"
-            >
-              Limpar Filtros
-            </button>
           </div>
         </div>
 
@@ -281,31 +367,60 @@ export default function DashboardProfessor() {
           </div>
         )}
 
-        {/* Lista de Atividades */}
-        {loading ? (
-          <div className="text-center py-12">
-            <p className="text-gray-600">Carregando...</p>
-          </div>
-        ) : atividades.length === 0 ? (
-          <div className="text-center py-12 card">
-            <p className="text-gray-600 text-lg">Nenhuma atividade encontrada</p>
-            <p className="text-gray-500 mt-2">Clique em "Nova Atividade" para começar</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {atividades.map((atividade, index) => (
-              <AtividadeCard
-                key={atividade._id || atividade.id || `atividade-${index}`}
-                atividade={atividade}
-                onEdit={handleEditarAtividade}
-                onDelete={handleDeletarAtividade}
-                onDuplicate={handleDuplicarAtividade}
-                onClick={handleVerDetalhes}
-                isProfessor={true}
-              />
-            ))}
-          </div>
-        )}
+        {/* Minhas Atividades */}
+        <div className="mb-12">
+          <h2 className="text-2xl font-bold text-gray-900 mb-6">Minhas Atividades</h2>
+          {loading ? (
+            <div className="text-center py-12">
+              <p className="text-gray-600">Carregando...</p>
+            </div>
+          ) : atividades.length === 0 ? (
+            <div className="text-center py-12 card">
+              <p className="text-gray-600 text-lg">Nenhuma atividade encontrada</p>
+              <p className="text-gray-500 mt-2">Clique em "Nova Atividade" para começar</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {atividades.map((atividade, index) => (
+                <AtividadeCard
+                  key={atividade._id || atividade.id || `atividade-${index}`}
+                  atividade={atividade}
+                  onEdit={handleEditarAtividade}
+                  onDelete={handleDeletarAtividade}
+                  onDuplicate={handleDuplicarAtividade}
+                  onClick={handleVerDetalhes}
+                  isProfessor={true}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Atividades Públicas */}
+        <div>
+          <h2 className="text-2xl font-bold text-gray-900 mb-6">Atividades Públicas</h2>
+          <p className="text-gray-600 mb-6">Atividades compartilhadas por outros professores</p>
+          {loadingPublicas ? (
+            <div className="text-center py-12">
+              <p className="text-gray-600">Carregando...</p>
+            </div>
+          ) : atividadesPublicas.length === 0 ? (
+            <div className="text-center py-12 card">
+              <p className="text-gray-600 text-lg">Nenhuma atividade pública disponível</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {atividadesPublicas.map((atividade, index) => (
+                <AtividadeCard
+                  key={atividade._id || atividade.id || `publica-${index}`}
+                  atividade={atividade}
+                  onClick={handleVerDetalhes}
+                  isProfessor={false}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Modal */}

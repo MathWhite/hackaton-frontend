@@ -2,10 +2,12 @@ import api from './api';
 
 export const respostaService = {
   // Enviar respostas da atividade
-  async enviar(atividadeId, respostas) {
+  async enviar(atividadeId, alunoId, respostas, enviado = false) {
     const response = await api.post('/respostas', {
       atividadeId,
-      respostas
+      alunoId,
+      respostas,
+      enviado
     });
     return response.data;
   },

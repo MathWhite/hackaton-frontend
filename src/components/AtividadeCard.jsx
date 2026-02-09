@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import Icon from '@mdi/react';
-import { mdiDotsVertical, mdiPencil, mdiContentDuplicate, mdiDownload, mdiDelete } from '@mdi/js';
+import { mdiDotsVertical, mdiPencil, mdiContentDuplicate, mdiDownload, mdiDelete, mdiLockOpen, mdiLock } from '@mdi/js';
 
 export default function AtividadeCard({ atividade, onEdit, onDelete, onDuplicate, onExport, onClick, isProfessor }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -146,9 +146,17 @@ export default function AtividadeCard({ atividade, onEdit, onDelete, onDuplicate
 
       <div className="flex justify-between items-start mb-3 pr-8">
         <h3 className="text-xl font-semibold text-gray-900">{atividade.titulo}</h3>
-        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${statusColors[atividade.status] || 'bg-gray-100 text-gray-800'}`}>
-          {atividade.status}
-        </span>
+        <div className="flex flex-col gap-2">
+          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${statusColors[atividade.status] || 'bg-gray-100 text-gray-800'}`}>
+            {atividade.status}
+          </span>
+          <span className={`px-2 py-1 rounded-full text-xs font-semibold flex items-center gap-1 ${
+            atividade.finalizado ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'
+          }`}>
+            <Icon path={atividade.finalizado ? mdiLock : mdiLockOpen} size={0.5} />
+            {atividade.finalizado ? 'Fechada' : 'Aberta'}
+          </span>
+        </div>
       </div>
 
       <p className="text-gray-600 mb-4 line-clamp-2">{atividade.descricao}</p>

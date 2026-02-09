@@ -15,10 +15,12 @@ import {
 import Navbar from '../components/Navbar';
 import { atividadeService } from '../services/atividadeService';
 import { respostaService } from '../services/respostaService';
+import { useAuth } from '../contexts/AuthContext';
 
 export default function DetalhesAtividade() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { isProfessor, user } = useAuth();
   const [atividade, setAtividade] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -26,6 +28,8 @@ export default function DetalhesAtividade() {
   const [respostas, setRespostas] = useState({}); // Armazena respostas do usuário
   const [enviando, setEnviando] = useState(false);
   const [mensagemSucesso, setMensagemSucesso] = useState('');
+  const [mostrarConfirmacao, setMostrarConfirmacao] = useState(false);
+  const [respostaEnviada, setRespostaEnviada] = useState(false); // Controla se o aluno já enviou
 
   // Mock de entregas (substituir por chamada real à API quando implementada)
   const [entregas] = useState([
@@ -96,6 +100,7 @@ export default function DetalhesAtividade() {
       
       // A API pode retornar um array de respostas ou um objeto com a propriedade respostas
       let respostasSalvas = [];
+      let enviado = false;
       
       if (Array.isArray(response)) {
         // Se for array direto, pegar o primeiro item (resposta do aluno)
@@ -106,11 +111,21 @@ export default function DetalhesAtividade() {
         // Se vier como objeto com propriedade resposta
         respostasSalvas = response.resposta.respostas;
       } else if (response.respostas) {
-        // Se vier direto com propriedade respostas
-        respostasSalvas = response.respostas;
+        // Se vier direto com propriedade respostas (novo formato)
+        // response.respostas é um array de objetos { alunoId, enviado, resposta: [...] }
+        // Precisamos pegar a resposta do aluno atual
+        const minhaResposta = response.respostas.find(r => r.alunoId); // Por enquanto pega a primeira
+        if (minhaResposta) {
+          respostasSalvas = minhaResposta.resposta || [];
+          enviado = minhaResposta.enviado || false;
+        }
       }
       
       console.log('Respostas processadas:', respostasSalvas);
+      console.log('Status enviado:', enviado);
+      
+      // Marcar se a resposta já foi enviada
+      setRespostaEnviada(enviado);
       
       // Transformar array de respostas para objeto { perguntaId: resposta }
       if (Array.isArray(respostasSalvas) && respostasSalvas.length > 0) {
@@ -168,8 +183,14 @@ export default function DetalhesAtividade() {
       setError('');
       setMensagemSucesso('');
 
-      // Verificar se a atividade já foi finalizada
-      if (atividade.finalizado) {
+      // Verificar se já foi enviado (para alunos)
+      if (!isProfessor() && respostaEnviada) {
+        setError('Você já enviou esta atividade e não pode mais editá-la.');
+        return;
+      }
+
+      // Verificar se a atividade já foi finalizada (para professores)
+      if (isProfessor() && atividade.finalizado) {
         setError('Esta atividade já foi finalizada e não permite mais edição de respostas.');
         return;
       }
@@ -185,8 +206,11 @@ export default function DetalhesAtividade() {
         return;
       }
 
-      // Enviar respostas (sem finalizar a atividade)
-      await respostaService.enviar(atividade._id || atividade.id, respostasArray);
+      // Obter alunoId do contexto de autenticação
+      const alunoId = user?._id || user?.id || user?.userId;
+
+      // Enviar respostas (sem finalizar a atividade, enviado: false)
+      await respostaService.enviar(atividade._id || atividade.id, alunoId, respostasArray, false);
 
       setMensagemSucesso('Respostas salvas com sucesso! Você pode continuar editando.');
       
@@ -203,13 +227,31 @@ export default function DetalhesAtividade() {
   };
 
   const handleEnviarRespostas = async () => {
+    // Para alunos, mostrar popup de confirmação primeiro
+    if (!isProfessor()) {
+      setMostrarConfirmacao(true);
+      return;
+    }
+
+    // Para professores, executar o fluxo antigo
+    await executarEnvioRespostas();
+  };
+
+  const executarEnvioRespostas = async () => {
     try {
       setEnviando(true);
       setError('');
       setMensagemSucesso('');
+      setMostrarConfirmacao(false);
 
-      // Verificar se a atividade já foi finalizada
-      if (atividade.finalizado) {
+      // Verificar se já foi enviado (para alunos)
+      if (!isProfessor() && respostaEnviada) {
+        setError('Você já enviou esta atividade e não pode mais editá-la.');
+        return;
+      }
+
+      // Verificar se a atividade já foi finalizada (para professores)
+      if (isProfessor() && atividade.finalizado) {
         setError('Esta atividade já foi finalizada e não permite mais edição de respostas.');
         return;
       }
@@ -227,19 +269,26 @@ export default function DetalhesAtividade() {
 
       console.log('Enviando respostas:', respostasArray);
 
-      // Enviar respostas
-      await respostaService.enviar(atividade._id || atividade.id, respostasArray);
+      // Obter alunoId do contexto de autenticação
+      const alunoId = user?._id || user?.id || user?.userId;
 
-      // Marcar atividade como finalizada via PUT (enviar apenas finalizado: true)
-      const atividadeId = atividade._id || atividade.id;
-      await atividadeService.atualizar(atividadeId, {
-        finalizado: true
-      });
+      if (isProfessor()) {
+        // Professor: marcar atividade como finalizada
+        await respostaService.enviar(atividade._id || atividade.id, alunoId, respostasArray, false);
+        
+        const atividadeId = atividade._id || atividade.id;
+        await atividadeService.atualizar(atividadeId, {
+          finalizado: true
+        });
 
-      // Recarregar atividade para refletir estado atualizado
-      await carregarAtividade();
-
-      setMensagemSucesso('Respostas enviadas com sucesso! A atividade foi finalizada.');
+        await carregarAtividade();
+        setMensagemSucesso('Respostas enviadas com sucesso! A atividade foi finalizada.');
+      } else {
+        // Aluno: enviar com enviado: true
+        await respostaService.enviar(atividade._id || atividade.id, alunoId, respostasArray, true);
+        setRespostaEnviada(true);
+        setMensagemSucesso('Respostas enviadas com sucesso!');
+      }
       
       // Limpar mensagem de sucesso após 5 segundos
       setTimeout(() => {
@@ -328,13 +377,15 @@ export default function DetalhesAtividade() {
               <h1 className="text-3xl font-bold text-gray-900">{atividade.titulo}</h1>
               <p className="text-gray-600 mt-1">{atividade.disciplina} - {atividade.serie}</p>
             </div>
-            <button
-              onClick={handleExportar}
-              className="btn-secondary flex items-center gap-2"
-            >
-              <Icon path={mdiDownload} size={0.8} />
-              Exportar Atividade
-            </button>
+            {isProfessor() && (
+              <button
+                onClick={handleExportar}
+                className="btn-secondary flex items-center gap-2"
+              >
+                <Icon path={mdiDownload} size={0.8} />
+                Exportar Atividade
+              </button>
+            )}
           </div>
         </div>
 
@@ -361,16 +412,18 @@ export default function DetalhesAtividade() {
             >
               Detalhes da Atividade
             </button>
-            <button
-              onClick={() => setAbaAtiva('entregas')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
-                abaAtiva === 'entregas'
-                  ? 'border-primary-600 text-primary-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              Entregas ({stats.totalEntregas}/{stats.totalAlunos})
-            </button>
+            {isProfessor() && (
+              <button
+                onClick={() => setAbaAtiva('entregas')}
+                className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
+                  abaAtiva === 'entregas'
+                    ? 'border-primary-600 text-primary-600'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                Entregas ({stats.totalEntregas}/{stats.totalAlunos})
+              </button>
+            )}
           </nav>
         </div>
 
@@ -392,12 +445,14 @@ export default function DetalhesAtividade() {
             )}
 
             {/* Alerta de Atividade Finalizada */}
-            {atividade.finalizado && (
+            {((isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)) && (
               <div className="card bg-yellow-50 border-l-4 border-yellow-600">
                 <div className="flex items-start gap-3">
                   <Icon path={mdiLock} size={1.5} className="text-yellow-700 flex-shrink-0" />
                   <div>
-                    <h3 className="font-semibold text-yellow-900 mb-1">Atividade Finalizada</h3>
+                    <h3 className="font-semibold text-yellow-900 mb-1">
+                      {isProfessor() ? 'Atividade Finalizada' : 'Atividade Enviada'}
+                    </h3>
                     <p className="text-yellow-800">
                       Você já enviou suas respostas para esta atividade. Não é mais possível editar ou enviar novas respostas.
                     </p>
@@ -443,7 +498,7 @@ export default function DetalhesAtividade() {
                             <label
                               key={altIndex}
                               className={`flex items-start gap-3 p-4 border-2 rounded-lg transition-all ${
-                                atividade.finalizado
+                                (isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)
                                   ? 'cursor-not-allowed opacity-60'
                                   : 'cursor-pointer'
                               } ${
@@ -457,8 +512,11 @@ export default function DetalhesAtividade() {
                                 name={`questao-${questao._id || index}`}
                                 value={alternativa}
                                 checked={respostas[questao._id] === alternativa}
-                                onChange={() => !atividade.finalizado && handleRespostaChange(questao._id, alternativa)}
-                                disabled={atividade.finalizado}
+                                onChange={() => {
+                                  const desabilitado = (isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada);
+                                  if (!desabilitado) handleRespostaChange(questao._id, alternativa);
+                                }}
+                                disabled={(isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)}
                                 className="mt-1 h-4 w-4 text-primary-600 focus:ring-primary-500 disabled:opacity-50"
                               />
                               <span className="flex-1">
@@ -475,10 +533,17 @@ export default function DetalhesAtividade() {
                         <div className="mt-4">
                           <textarea
                             value={respostas[questao._id] || ''}
-                            onChange={(e) => !atividade.finalizado && handleRespostaChange(questao._id, e.target.value)}
-                            placeholder={atividade.finalizado ? "Atividade finalizada" : "Digite sua resposta aqui..."}
+                            onChange={(e) => {
+                              const desabilitado = (isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada);
+                              if (!desabilitado) handleRespostaChange(questao._id, e.target.value);
+                            }}
+                            placeholder={
+                              (isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)
+                                ? "Atividade finalizada" 
+                                : "Digite sua resposta aqui..."
+                            }
                             rows={6}
-                            disabled={atividade.finalizado}
+                            disabled={(isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)}
                             className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:border-primary-500 focus:ring-2 focus:ring-primary-200 transition-colors resize-none disabled:bg-gray-100 disabled:cursor-not-allowed"
                           />
                           <p className="text-sm text-gray-500 mt-2">
@@ -491,7 +556,7 @@ export default function DetalhesAtividade() {
                 </div>
 
                 {/* Botões de Ação */}
-                {!atividade.finalizado && (
+                {!((isProfessor() && atividade.finalizado) || (!isProfessor() && respostaEnviada)) && (
                   <div className="card bg-gray-50">
                     <div className="flex justify-between items-center">
                       <div>
@@ -499,7 +564,9 @@ export default function DetalhesAtividade() {
                           Questões respondidas: {Object.keys(respostas).length} de {atividade.conteudo.length}
                         </p>
                         <p className="text-sm text-gray-600 mt-1">
-                          Salve seu progresso ou envie para finalizar a atividade
+                          {isProfessor() 
+                            ? 'Salve seu progresso ou envie para finalizar a atividade'
+                            : 'Salve seu progresso ou envie suas respostas'}
                         </p>
                       </div>
                       <div className="flex gap-3">
@@ -517,7 +584,7 @@ export default function DetalhesAtividade() {
                           disabled={Object.keys(respostas).length === 0 || enviando}
                         >
                           <Icon path={mdiCheckCircle} size={0.8} />
-                          {enviando ? 'Enviando...' : 'Enviar e Finalizar'}
+                          {enviando ? 'Enviando...' : (isProfessor() ? 'Enviar e Finalizar' : 'Enviar')}
                         </button>
                       </div>
                     </div>
@@ -725,6 +792,32 @@ export default function DetalhesAtividade() {
           </div>
         )}
       </div>
+
+      {/* Modal de Confirmação para Alunos */}
+      {mostrarConfirmacao && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-lg max-w-md w-full p-6">
+            <h3 className="text-xl font-bold text-gray-900 mb-4">Confirmar Envio</h3>
+            <p className="text-gray-700 mb-6">
+              Você não poderá mais editar suas respostas depois de enviado. Deseja continuar?
+            </p>
+            <div className="flex gap-3 justify-end">
+              <button
+                onClick={() => setMostrarConfirmacao(false)}
+                className="btn-secondary"
+              >
+                Não
+              </button>
+              <button
+                onClick={executarEnvioRespostas}
+                className="btn-primary"
+              >
+                Sim, Enviar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

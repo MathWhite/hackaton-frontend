@@ -42,4 +42,10 @@ export const atividadeService = {
     const response = await api.post(`/atividades/${id}/duplicar`);
     return response.data;
   },
+
+  // Listar atividades públicas (todas as atividades com isPublica = true)
+  async listarPublicas() {
+    const response = await api.get('/atividades/publicas');
+    return response.data;
+  },
 };

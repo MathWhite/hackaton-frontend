@@ -1,29 +1,42 @@
 import { useState, useEffect } from 'react';
-import Icon from '@mdi/react';
-import { mdiClose } from '@mdi/js';
+import { useNavigate } from 'react-router-dom';
+import Icon from '@mdi/react'  ;
+import { mdiMagnify } from '@mdi/js';
 import Navbar from '../components/Navbar';
 import AtividadeCard from '../components/AtividadeCard';
 import { atividadeService } from '../services/atividadeService';
+import { respostaService } from '../services/respostaService';
+import { useAuth } from '../contexts/AuthContext';
 
 export default function DashboardAluno() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
   const [atividades, setAtividades] = useState([]);
+  const [atividadesEmAndamento, setAtividadesEmAndamento] = useState([]);
+  const [atividadesFinalizadas, setAtividadesFinalizadas] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filtros, setFiltros] = useState({
-    disciplina: '',
-    serie: '',
+    busca: '',
   });
-  const [atividadeSelecionada, setAtividadeSelecionada] = useState(null);
 
   useEffect(() => {
-    carregarAtividades();
-  }, [filtros]);
+    if (user) {
+      carregarAtividades();
+    }
+  }, [filtros, user]);
 
   const carregarAtividades = async () => {
     try {
       setLoading(true);
       setError('');
-      const response = await atividadeService.listar(filtros);
+      
+      if (!user) {
+        setLoading(false);
+        return;
+      }
+      
+      const response = await atividadeService.listar({});
       console.log('Resposta da API (Aluno):', response);
       // Garantir que sempre tenhamos um array
       let data = Array.isArray(response) ? response : (response.data || response.atividades || []);
@@ -32,16 +45,70 @@ export default function DashboardAluno() {
         ...atividade,
         _id: atividade._id || atividade.id
       })).filter(a => a._id); // Remover atividades sem ID
+      
       // Filtrar apenas atividades públicas
-      const atividadesPublicas = data.filter(a => a.isPublica);
-      console.log('Atividades públicas:', atividadesPublicas);
-      setAtividades(atividadesPublicas);
+      data = data.filter(a => a.isPublica);
+      
+      // Filtrar por busca no frontend
+      if (filtros.busca) {
+        const termoBusca = filtros.busca.toLowerCase();
+        data = data.filter(atividade => 
+          atividade.titulo?.toLowerCase().includes(termoBusca) ||
+          atividade.descricao?.toLowerCase().includes(termoBusca) ||
+          atividade.disciplina?.toLowerCase().includes(termoBusca) ||
+          atividade.serie?.toLowerCase().includes(termoBusca) ||
+          atividade.objetivo?.toLowerCase().includes(termoBusca)
+        );
+      }
+      
+      console.log('Atividades públicas:', data);
+      setAtividades(data);
+      
+      // Buscar respostas do aluno para cada atividade
+      await separarAtividadesPorStatus(data);
     } catch (err) {
       setError('Erro ao carregar atividades');
       console.error('Erro ao carregar:', err);
     } finally {
       setLoading(false);
     }
+  };
+
+  const separarAtividadesPorStatus = async (atividades) => {
+    const emAndamento = [];
+    const finalizadas = [];
+
+    for (const atividade of atividades) {
+      try {
+        const atividadeId = atividade._id || atividade.id;
+        const response = await respostaService.buscarPorQuery(atividadeId);
+        
+        let enviado = false;
+        
+        // Processar resposta para encontrar se foi enviada
+        if (response && response.respostas && Array.isArray(response.respostas)) {
+          // Novo formato: array de respostas com alunoId
+          const alunoId = user._id || user.id || user.userId;
+          const minhaResposta = response.respostas.find(r => 
+            r.alunoId === alunoId || r.alunoId === alunoId?.toString()
+          );
+          enviado = minhaResposta?.enviado || false;
+        }
+        
+        if (enviado) {
+          finalizadas.push(atividade);
+        } else {
+          emAndamento.push(atividade);
+        }
+      } catch (err) {
+        // Se não há resposta, está em andamento
+        console.log('Sem resposta para atividade:', atividade._id);
+        emAndamento.push(atividade);
+      }
+    }
+    
+    setAtividadesEmAndamento(emAndamento);
+    setAtividadesFinalizadas(finalizadas);
   };
 
   const handleFiltroChange = (e) => {
@@ -53,17 +120,16 @@ export default function DashboardAluno() {
 
   const limparFiltros = () => {
     setFiltros({
-      disciplina: '',
-      serie: '',
+      busca: '',
     });
   };
 
   const handleVerDetalhes = (atividade) => {
-    setAtividadeSelecionada(atividade);
+    const id = atividade._id || atividade.id;
+    if (id) {
+      navigate(`/atividade/${id}`);
+    }
   };
-
-  const disciplinas = [...new Set(atividades.map(a => a.disciplina))];
-  const series = [...new Set(atividades.map(a => a.serie))];
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -71,55 +137,35 @@ export default function DashboardAluno() {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900">Atividades Disponíveis</h1>
-          <p className="text-gray-600 mt-1">
-            Explore as atividades compartilhadas pelos professores
-          </p>
-        </div>
-
-        {/* Stats */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
-          <div className="card bg-primary-50 border-l-4 border-primary-600">
+        <div className="mb-8 flex justify-between items-center">
+          <div>
+            <h1 className="text-3xl font-bold text-gray-900">Atividades Disponíveis</h1>
+            <p className="text-gray-600 mt-1">
+              Explore as atividades compartilhadas pelos professores
+            </p>
+          </div>
+          <div className="text-right">
             <p className="text-sm text-gray-600 font-medium">Total de Atividades</p>
-            <p className="text-3xl font-bold text-primary-600">{atividades.length}</p>
-          </div>
-          <div className="card bg-blue-50 border-l-4 border-blue-600">
-            <p className="text-sm text-gray-600 font-medium">Disciplinas</p>
-            <p className="text-3xl font-bold text-blue-600">{disciplinas.length}</p>
-          </div>
-          <div className="card bg-green-50 border-l-4 border-green-600">
-            <p className="text-sm text-gray-600 font-medium">Séries</p>
-            <p className="text-3xl font-bold text-green-600">{series.length}</p>
+            <p className="text-4xl font-bold text-primary-600">{atividades.length}</p>
           </div>
         </div>
 
         {/* Filtros */}
         <div className="card mb-8">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4">Filtros</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <input
-              type="text"
-              name="disciplina"
-              value={filtros.disciplina}
-              onChange={handleFiltroChange}
-              placeholder="Filtrar por disciplina"
-              className="input-field"
+          <div className="relative">
+            <Icon 
+              path={mdiMagnify} 
+              size={1} 
+              className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"
             />
             <input
               type="text"
-              name="serie"
-              value={filtros.serie}
+              name="busca"
+              value={filtros.busca}
               onChange={handleFiltroChange}
-              placeholder="Filtrar por série"
-              className="input-field"
+              placeholder="Pesquisar por título, descrição, disciplina, série..."
+              className="input-field pl-10 w-full"
             />
-            <button
-              onClick={limparFiltros}
-              className="btn-secondary"
-            >
-              Limpar Filtros
-            </button>
           </div>
         </div>
 
@@ -130,7 +176,7 @@ export default function DashboardAluno() {
           </div>
         )}
 
-        {/* Lista de Atividades */}
+        {/* Loading */}
         {loading ? (
           <div className="text-center py-12">
             <p className="text-gray-600">Carregando...</p>
@@ -143,75 +189,51 @@ export default function DashboardAluno() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {atividades.map((atividade, index) => (
-              <div key={atividade._id || atividade.id || `atividade-${index}`} onClick={() => handleVerDetalhes(atividade)}>
-                <AtividadeCard
-                  atividade={atividade}
-                  isProfessor={false}
-                />
-              </div>
-            ))}
-          </div>
+          <>
+            {/* Seção Em Andamento */}
+            <div className="mb-12">
+              <h2 className="text-2xl font-bold text-gray-900 mb-6">Em Andamento</h2>
+              {atividadesEmAndamento.length === 0 ? (
+                <div className="text-center py-12 card">
+                  <p className="text-gray-600">Nenhuma atividade em andamento</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {atividadesEmAndamento.map((atividade, index) => (
+                    <AtividadeCard
+                      key={atividade._id || atividade.id || `andamento-${index}`}
+                      atividade={atividade}
+                      onClick={handleVerDetalhes}
+                      isProfessor={false}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Seção Finalizadas */}
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900 mb-6">Finalizadas</h2>
+              {atividadesFinalizadas.length === 0 ? (
+                <div className="text-center py-12 card">
+                  <p className="text-gray-600">Nenhuma atividade finalizada</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {atividadesFinalizadas.map((atividade, index) => (
+                    <AtividadeCard
+                      key={atividade._id || atividade.id || `finalizada-${index}`}
+                      atividade={atividade}
+                      onClick={handleVerDetalhes}
+                      isProfessor={false}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
-
-      {/* Modal de Detalhes */}
-      {atividadeSelecionada && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg max-w-3xl w-full max-h-[90vh] overflow-y-auto">
-            <div className="p-6">
-              <div className="flex justify-between items-start mb-6">
-                <h2 className="text-3xl font-bold text-gray-900">
-                  {atividadeSelecionada.titulo}
-                </h2>
-                <button
-                  onClick={() => setAtividadeSelecionada(null)}
-                  className="text-gray-500 hover:text-gray-700 p-1 hover:bg-gray-100 rounded-full transition-colors"
-                >
-                  <Icon path={mdiClose} size={1} />
-                </button>
-              </div>
-
-              <div className="space-y-6">
-                <div className="flex flex-wrap gap-2">
-                  <span className="bg-primary-100 text-primary-700 px-3 py-1 rounded-full text-sm font-semibold">
-                    {atividadeSelecionada.disciplina}
-                  </span>
-                  <span className="bg-gray-100 text-gray-700 px-3 py-1 rounded-full text-sm font-semibold">
-                    {atividadeSelecionada.serie}
-                  </span>
-                </div>
-
-                <div>
-                  <h3 className="text-lg font-semibold text-gray-900 mb-2">Descrição</h3>
-                  <p className="text-gray-700 whitespace-pre-wrap">
-                    {atividadeSelecionada.descricao}
-                  </p>
-                </div>
-
-                {atividadeSelecionada.objetivo && (
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-900 mb-2">Objetivo</h3>
-                    <p className="text-gray-700 whitespace-pre-wrap">
-                      {atividadeSelecionada.objetivo}
-                    </p>
-                  </div>
-                )}
-
-                <div className="pt-4 border-t border-gray-200">
-                  <button
-                    onClick={() => setAtividadeSelecionada(null)}
-                    className="w-full btn-primary"
-                  >
-                    Fechar
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

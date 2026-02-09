@@ -3,12 +3,14 @@ import api from './api';
 export const respostaService = {
   // Enviar respostas da atividade
   async enviar(atividadeId, alunoId, respostas, enviado = false) {
-    const response = await api.post('/respostas', {
+    const payload = {
       atividadeId,
       alunoId,
-      respostas,
+      resposta: respostas, // API espera "resposta" no singular
       enviado
-    });
+    };
+    console.log('Enviando payload para /respostas:', payload);
+    const response = await api.post('/respostas', payload);
     return response.data;
   },
 

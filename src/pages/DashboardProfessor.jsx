@@ -162,14 +162,16 @@ export default function DashboardProfessor() {
 
   const handleSalvarAtividade = async (dados) => {
     try {
-      if (atividadeEditando) {
-        const id = atividadeEditando._id || atividadeEditando.id;
+      // Verificar se é edição (tem ID válido) ou criação
+      const id = atividadeEditando?._id || atividadeEditando?.id;
+      
+      if (id && id !== null && id !== undefined) {
+        // Atualizar atividade existente
         console.log('Atualizando atividade ID:', id);
-        if (!id) {
-          throw new Error('ID da atividade não encontrado');
-        }
         await atividadeService.atualizar(id, dados);
       } else {
+        // Criar nova atividade
+        console.log('Criando nova atividade');
         await atividadeService.criar(dados);
       }
       setModalOpen(false);
@@ -245,11 +247,11 @@ export default function DashboardProfessor() {
         const text = await file.text();
         const atividadeImportada = JSON.parse(text);
         
-        // Remover ID para criar nova atividade
-        const { _id, id, ...dados } = atividadeImportada;
+        // Remover campos que não devem ser importados
+        const { _id, id, professorId, criadoEm, atualizadoEm, ...dados } = atividadeImportada;
         
-        // Abrir modal com dados importados
-        setAtividadeEditando({ ...dados, _id: null });
+        // Abrir modal com dados importados (sem ID para forçar criação)
+        setAtividadeEditando(dados);
         setModalOpen(true);
       } catch (err) {
         console.error('Erro ao importar:', err);

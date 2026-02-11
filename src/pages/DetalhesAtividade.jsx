@@ -14,12 +14,17 @@ import {
   mdiDownload,
   mdiAccountPlus,
   mdiDelete,
-  mdiAccountGroup
+  mdiAccountGroup,
+  mdiClipboardTextOutline,
+  mdiInformationOutline,
+  mdiTrayArrowUp,
+  mdiEye
 } from '@mdi/js';
 import Navbar from '../components/Navbar';
 import { atividadeService } from '../services/atividadeService';
 import { respostaService } from '../services/respostaService';
 import { inscricaoService } from '../services/inscricaoService';
+import { usuarioService } from '../services/usuarioService';
 import { useAuth } from '../contexts/AuthContext';
 
 export default function DetalhesAtividade() {
@@ -42,33 +47,15 @@ export default function DetalhesAtividade() {
   const [emailsParaAdicionar, setEmailsParaAdicionar] = useState('');
   const [alternandoStatus, setAlternandoStatus] = useState(false);
 
-  // Mock de entregas (substituir por chamada real à API quando implementada)
-  const [entregas] = useState([
-    {
-      id: 1,
-      aluno: { nome: 'João Silva', matricula: '2024001' },
-      dataEntrega: '2024-02-05',
-      status: 'entregue',
-      nota: null,
-      comentario: '',
-    },
-    {
-      id: 2,
-      aluno: { nome: 'Maria Santos', matricula: '2024002' },
-      dataEntrega: '2024-02-06',
-      status: 'entregue',
-      nota: 9.5,
-      comentario: 'Excelente trabalho!',
-    },
-    {
-      id: 3,
-      aluno: { nome: 'Pedro Costa', matricula: '2024003' },
-      dataEntrega: null,
-      status: 'pendente',
-      nota: null,
-      comentario: '',
-    },
-  ]);
+  // Estados para entregas
+  const [entregas, setEntregas] = useState([]);
+  const [loadingEntregas, setLoadingEntregas] = useState(false);
+  const [usuarios, setUsuarios] = useState([]);
+  
+  // Estado para modal de avaliação
+  const [modalAvaliacaoAberto, setModalAvaliacaoAberto] = useState(false);
+  const [respostasAvaliar, setRespostasAvaliar] = useState(null);
+  const [alunoAvaliar, setAlunoAvaliar] = useState(null);
 
   useEffect(() => {
     carregarAtividade();
@@ -168,10 +155,43 @@ export default function DetalhesAtividade() {
     try {
       setLoadingInscricoes(true);
       const atividadeId = atividade._id || atividade.id;
-      const response = await inscricaoService.listar(atividadeId);
-      console.log('Inscrições:', response);
-      const data = Array.isArray(response) ? response : (response.inscricoes || []);
-      setInscricoes(data);
+      
+      // Buscar inscrições e usuários em paralelo
+      const [response, todosUsuarios] = await Promise.all([
+        inscricaoService.listar(atividadeId),
+        usuarioService.buscarTodos()
+      ]);
+      
+      console.log('Inscrições (raw):', response);
+      console.log('Usuários disponíveis:', todosUsuarios);
+      
+      const inscricoesData = Array.isArray(response) ? response : (response.inscricoes || []);
+      
+      // Enriquecer inscrições com dados dos usuários
+      const inscricoesEnriquecidas = inscricoesData.map(inscricao => {
+        // Buscar usuário pelo EMAIL (não pelo ID, pois inscricao só tem alunoEmail)
+        const alunoEmail = inscricao.alunoEmail;
+        const usuario = todosUsuarios.find(u => u.email === alunoEmail);
+        
+        console.log(`Inscricao email: ${alunoEmail}, Usuario encontrado:`, usuario);
+        
+        return {
+          ...inscricao,
+          alunoId: usuario?.id || usuario?._id, // Adicionar o alunoId que estava faltando
+          aluno: usuario ? {
+            _id: usuario._id || usuario.id,
+            id: usuario.id || usuario._id,
+            nome: usuario.nome,
+            email: usuario.email
+          } : null,
+          alunoNome: usuario?.nome,
+          alunoEmail: inscricao.alunoEmail,
+          criadoEm: inscricao.inscritoEm || inscricao.criadoEm
+        };
+      });
+      
+      console.log('Inscrições enriquecidas:', inscricoesEnriquecidas);
+      setInscricoes(inscricoesEnriquecidas);
     } catch (err) {
       console.error('Erro ao carregar inscrições:', err);
       setError('Erro ao carregar inscrições');
@@ -258,10 +278,129 @@ export default function DetalhesAtividade() {
   };
 
   useEffect(() => {
-    if (atividade && abaAtiva === 'inscricoes' && isProfessor()) {
-      carregarInscricoes();
+    if (atividade && isProfessor()) {
+      if (abaAtiva === 'inscricoes') {
+        carregarInscricoes();
+      } else if (abaAtiva === 'entregas') {
+        carregarEntregas();
+      }
     }
   }, [abaAtiva, atividade]);
+
+  const carregarEntregas = async () => {
+    if (!atividade || !isProfessor()) return;
+    
+    try {
+      setLoadingEntregas(true);
+      setError('');
+      
+      const atividadeId = atividade._id || atividade.id;
+      
+      // 1. Buscar todos os dados necessários em paralelo
+      const [todosUsuarios, responseInscricoes, atividadeCompleta] = await Promise.all([
+        usuarioService.buscarTodos(),
+        inscricaoService.listar(atividadeId),
+        atividadeService.buscarPorId(atividadeId)
+      ]);
+      
+      setUsuarios(todosUsuarios);
+      console.log('Usuários para entregas:', todosUsuarios);
+      
+      const inscricoesData = Array.isArray(responseInscricoes) ? responseInscricoes : (responseInscricoes.inscricoes || []);
+      console.log('Inscrições para entregas:', inscricoesData);
+      
+      const atividadeData = atividadeCompleta.atividade || atividadeCompleta;
+      const respostasArray = atividadeData.respostas || [];
+      console.log('Respostas da atividade:', respostasArray);
+      
+      // 2. Montar array de entregas
+      const entregasProcessadas = inscricoesData.map(inscricao => {
+        // Buscar usuário pelo EMAIL (não ID, pois inscricao só tem alunoEmail)
+        const alunoEmail = inscricao.alunoEmail;
+        const usuario = todosUsuarios.find(u => u.email === alunoEmail);
+        const alunoId = usuario?.id || usuario?._id;
+        
+        console.log(`\n===== Processando Inscrição =====`);
+        console.log(`Email: ${alunoEmail}`);
+        console.log(`Usuario encontrado:`, usuario);
+        console.log(`AlunoId extraído: ${alunoId}`);
+        console.log(`Tipo de alunoId: ${typeof alunoId}`);
+        
+        // Buscar respostas deste aluno usando o ID obtido do usuário
+        // Converter ambos para string para garantir comparação correta
+        const alunoIdStr = String(alunoId);
+        const respostasAluno = respostasArray.filter(r => {
+          const rAlunoIdStr = String(r.alunoId);
+          const match = rAlunoIdStr === alunoIdStr;
+          console.log(`  Comparando resposta alunoId: ${rAlunoIdStr} === ${alunoIdStr} ? ${match}`);
+          return match;
+        });
+        
+        console.log(`Total de respostas encontradas para ${alunoId}:`, respostasAluno.length);
+        console.log(`Respostas:`, respostasAluno);
+        
+        // Determinar status
+        let status = 'não iniciado';
+        let dataEntrega = null;
+        
+        if (respostasAluno.length > 0) {
+          // Verificar se alguma resposta foi enviada
+          const temEnviado = respostasAluno.some(r => r.enviado === true);
+          console.log(`  Tem enviado: ${temEnviado}`);
+          
+          if (temEnviado) {
+            status = 'entregue';
+            // Pegar a data da última atualização de uma resposta enviada
+            const respostasEnviadas = respostasAluno.filter(r => r.enviado === true);
+            const ultimaResposta = respostasEnviadas.sort((a, b) => 
+              new Date(b.atualizadoEm) - new Date(a.atualizadoEm)
+            )[0];
+            dataEntrega = ultimaResposta?.atualizadoEm;
+          } else {
+            status = 'pendente';
+          }
+        }
+        
+        console.log(`  Status final: ${status}`);
+        console.log(`===================================\n`);
+        
+        // Pegar o array de respostas interno (resposta[]) do objeto de resposta mais recente
+        // Para o modal de avaliação, precisamos do array interno, não do objeto pai
+        let respostasParaAvaliacao = [];
+        if (respostasAluno.length > 0) {
+          // Pegar a resposta mais recente (ou enviada, se houver)
+          const respostaParaExibir = respostasAluno
+            .filter(r => r.enviado === true)
+            .sort((a, b) => new Date(b.atualizadoEm) - new Date(a.atualizadoEm))[0] 
+            || respostasAluno[0];
+          
+          // Extrair o array interno 'resposta'
+          respostasParaAvaliacao = respostaParaExibir?.resposta || [];
+          console.log(`  Respostas para avaliação (array interno):`, respostasParaAvaliacao);
+        }
+        
+        return {
+          id: inscricao._id || inscricao.id,
+          aluno: {
+            id: alunoId,
+            nome: usuario?.nome || 'N/A',
+            email: alunoEmail || 'N/A'
+          },
+          dataEntrega,
+          status,
+          respostas: respostasParaAvaliacao
+        };
+      });
+      
+      console.log('Entregas processadas:', entregasProcessadas);
+      setEntregas(entregasProcessadas);
+    } catch (err) {
+      console.error('Erro ao carregar entregas:', err);
+      setError('Erro ao carregar entregas');
+    } finally {
+      setLoadingEntregas(false);
+    }
+  };
 
   const tipoLabels = {
     avaliativa: 'Avaliação',
@@ -275,6 +414,7 @@ export default function DetalhesAtividade() {
   const statusColors = {
     entregue: 'bg-green-100 text-green-800',
     pendente: 'bg-yellow-100 text-yellow-800',
+    'não iniciado': 'bg-gray-100 text-gray-800',
     atrasado: 'bg-red-100 text-red-800',
   };
 
@@ -460,13 +600,6 @@ export default function DetalhesAtividade() {
     );
   }
 
-  const stats = {
-    totalEntregas: entregas.filter(e => e.status === 'entregue').length,
-    totalAlunos: entregas.length,
-    mediaNota: entregas.filter(e => e.nota !== null).reduce((acc, e) => acc + e.nota, 0) / entregas.filter(e => e.nota !== null).length || 0,
-    pendentes: entregas.filter(e => e.status === 'pendente').length,
-  };
-
   return (
     <div className="min-h-screen bg-gray-50">
       <Navbar />
@@ -510,35 +643,38 @@ export default function DetalhesAtividade() {
           <nav className="-mb-px flex gap-8">
             <button
               onClick={() => setAbaAtiva('atividade')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
+              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors flex items-center gap-2 ${
                 abaAtiva === 'atividade'
                   ? 'border-primary-600 text-primary-600'
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
+              <Icon path={mdiClipboardTextOutline} size={0.7} />
               Atividade
             </button>
             <button
               onClick={() => setAbaAtiva('detalhes')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
+              className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors flex items-center gap-2 ${
                 abaAtiva === 'detalhes'
                   ? 'border-primary-600 text-primary-600'
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
+              <Icon path={mdiInformationOutline} size={0.7} />
               Detalhes da Atividade
             </button>
             {isProfessor() && (
               <>
                 <button
                   onClick={() => setAbaAtiva('entregas')}
-                  className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors ${
+                  className={`py-4 px-1 border-b-2 font-medium text-sm transition-colors flex items-center gap-2 ${
                     abaAtiva === 'entregas'
                       ? 'border-primary-600 text-primary-600'
                       : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
                   }`}
                 >
-                  Entregas ({stats.totalEntregas}/{stats.totalAlunos})
+                  <Icon path={mdiTrayArrowUp} size={0.7} />
+                  Entregas ({entregas.filter(e => e.status === 'entregue').length}/{entregas.length})
                 </button>
                 <button
                   onClick={() => setAbaAtiva('inscricoes')}
@@ -824,23 +960,21 @@ export default function DetalhesAtividade() {
         {abaAtiva === 'entregas' && (
           <div className="space-y-6">
             {/* Estatísticas */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="card bg-blue-50 border-l-4 border-blue-600">
-                <p className="text-sm text-gray-600 font-medium">Total de Alunos</p>
-                <p className="text-3xl font-bold text-blue-600">{stats.totalAlunos}</p>
+                <p className="text-sm text-gray-600 font-medium">Total de Inscritos</p>
+                <p className="text-3xl font-bold text-blue-600">{entregas.length}</p>
               </div>
               <div className="card bg-green-50 border-l-4 border-green-600">
                 <p className="text-sm text-gray-600 font-medium">Entregas</p>
-                <p className="text-3xl font-bold text-green-600">{stats.totalEntregas}</p>
+                <p className="text-3xl font-bold text-green-600">
+                  {entregas.filter(e => e.status === 'entregue').length}
+                </p>
               </div>
               <div className="card bg-yellow-50 border-l-4 border-yellow-600">
                 <p className="text-sm text-gray-600 font-medium">Pendentes</p>
-                <p className="text-3xl font-bold text-yellow-600">{stats.pendentes}</p>
-              </div>
-              <div className="card bg-purple-50 border-l-4 border-purple-600">
-                <p className="text-sm text-gray-600 font-medium">Média das Notas</p>
-                <p className="text-3xl font-bold text-purple-600">
-                  {stats.mediaNota > 0 ? stats.mediaNota.toFixed(1) : '-'}
+                <p className="text-3xl font-bold text-yellow-600">
+                  {entregas.filter(e => e.status === 'pendente').length}
                 </p>
               </div>
             </div>
@@ -849,72 +983,86 @@ export default function DetalhesAtividade() {
             <div className="card">
               <h2 className="text-xl font-semibold text-gray-900 mb-4">Lista de Entregas</h2>
               
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Aluno
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Matrícula
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Data de Entrega
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Status
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Nota
-                      </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Ações
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {entregas.map((entrega) => (
-                      <tr key={entrega.id}>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm font-medium text-gray-900">{entrega.aluno.nome}</div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm text-gray-500">{entrega.aluno.matricula}</div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm text-gray-900">
-                            {entrega.dataEntrega ? new Date(entrega.dataEntrega).toLocaleDateString('pt-BR') : '-'}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <span className={`px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full ${statusColors[entrega.status]}`}>
-                            {entrega.status}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm text-gray-900">
-                            {entrega.nota !== null ? entrega.nota.toFixed(1) : '-'}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                          {entrega.status === 'entregue' ? (
-                            <button className="text-primary-600 hover:text-primary-900">
-                              Avaliar
-                            </button>
-                          ) : (
-                            <span className="text-gray-400">-</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {entregas.length === 0 && (
+              {loadingEntregas ? (
                 <div className="text-center py-8">
-                  <p className="text-gray-500">Nenhuma entrega registrada</p>
+                  <p className="text-gray-600">Carregando entregas...</p>
+                </div>
+              ) : entregas.length === 0 ? (
+                <div className="text-center py-8">
+                  <Icon path={mdiTrayArrowUp} size={3} className="mx-auto text-gray-400 mb-4" />
+                  <p className="text-gray-600">Nenhuma inscrição encontrada</p>
+                  <p className="text-sm text-gray-500 mt-2">
+                    Adicione alunos na aba "Inscrições"
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Aluno
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Email
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Data de Entrega
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Status
+                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                          Ações
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-gray-200">
+                      {entregas.map((entrega) => (
+                        <tr key={entrega.id}>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm font-medium text-gray-900">{entrega.aluno.nome}</div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-500">{entrega.aluno.email}</div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm text-gray-900">
+                              {entrega.dataEntrega ? new Date(entrega.dataEntrega).toLocaleDateString('pt-BR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              }) : '-'}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <span className={`px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full ${statusColors[entrega.status]}`}>
+                              {entrega.status}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                            {entrega.status === 'entregue' ? (
+                              <button 
+                                onClick={() => {
+                                  setAlunoAvaliar(entrega.aluno);
+                                  setRespostasAvaliar(entrega.respostas);
+                                  setModalAvaliacaoAberto(true);
+                                }}
+                                className="text-primary-600 hover:text-primary-900 flex items-center gap-1"
+                              >
+                                <Icon path={mdiEye} size={0.7} />
+                                Avaliar
+                              </button>
+                            ) : (
+                              <span className="text-gray-400">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
@@ -1003,8 +1151,8 @@ export default function DetalhesAtividade() {
                           </td>
                           <td className="px-6 py-4 whitespace-nowrap">
                             <div className="text-sm text-gray-900">
-                              {inscricao.criadoEm 
-                                ? new Date(inscricao.criadoEm).toLocaleDateString('pt-BR')
+                              {(inscricao.inscritoEm || inscricao.criadoEm)
+                                ? new Date(inscricao.inscritoEm || inscricao.criadoEm).toLocaleDateString('pt-BR')
                                 : '-'}
                             </div>
                           </td>
@@ -1027,6 +1175,166 @@ export default function DetalhesAtividade() {
           </div>
         )}
       </div>
+
+      {/* Modal de Avaliação */}
+      {modalAvaliacaoAberto && alunoAvaliar && respostasAvaliar && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-lg max-w-4xl w-full p-6 my-8">
+            <div className="flex justify-between items-start mb-4">
+              <div>
+                <h3 className="text-xl font-bold text-gray-900">Avaliar Atividade</h3>
+                <p className="text-sm text-gray-600 mt-1">
+                  Aluno: <span className="font-medium">{alunoAvaliar.nome}</span> ({alunoAvaliar.email})
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setModalAvaliacaoAberto(false);
+                  setAlunoAvaliar(null);
+                  setRespostasAvaliar(null);
+                }}
+                className="text-gray-400 hover:text-gray-600"
+              >
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="space-y-6 max-h-[70vh] overflow-y-auto">
+              {atividade.conteudo && atividade.conteudo.map((questao, index) => {
+                // Encontrar a resposta do aluno para esta questão
+                const respostaAluno = respostasAvaliar.find(r => r.perguntaId === questao._id);
+                const respostaRaw = respostaAluno?.resposta;
+                
+                // Normalizar resposta: pode vir como string ou array
+                let resposta = [];
+                if (respostaRaw) {
+                  if (Array.isArray(respostaRaw)) {
+                    resposta = respostaRaw;
+                  } else if (typeof respostaRaw === 'string') {
+                    resposta = [respostaRaw];
+                  }
+                }
+                
+                console.log(`Questão ${index + 1} (${questao._id}):`, {
+                  respostaAluno,
+                  respostaRaw,
+                  respostaNormalizada: resposta
+                });
+
+                return (
+                  <div key={questao._id || index} className="border-b border-gray-200 pb-6">
+                    <div className="mb-3">
+                      <h4 className="font-medium text-gray-900 mb-2">
+                        Questão {index + 1}
+                      </h4>
+                      <p className="text-gray-700 whitespace-pre-wrap">{questao.pergunta}</p>
+                    </div>
+
+                    {questao.tipo === 'dissertativa' && (
+                      <div className="bg-blue-50 p-4 rounded-lg border border-blue-200">
+                        <p className="text-sm text-gray-600 font-medium mb-2">Resposta do aluno:</p>
+                        <p className="text-gray-900 whitespace-pre-wrap">
+                          {resposta.length > 0 ? resposta[0] : <em className="text-gray-500">Não respondida</em>}
+                        </p>
+                      </div>
+                    )}
+
+                    {(questao.tipo === 'objetiva' || questao.tipo === 'alternativa') && (
+                      <div className="space-y-2 mt-3">
+                        {questao.alternativas && questao.alternativas.map((alternativa, altIndex) => {
+                          const letra = String.fromCharCode(97 + altIndex);
+                          // Verificar se foi selecionada por letra ou por conteúdo
+                          const foiSelecionada = resposta.includes(letra) || resposta.includes(alternativa);
+
+                          return (
+                            <div
+                              key={altIndex}
+                              className={`p-3 rounded-lg border ${
+                                foiSelecionada
+                                  ? 'bg-blue-50 border-blue-300 font-medium'
+                                  : 'bg-gray-50 border-gray-200'
+                              }`}
+                            >
+                              <span className="font-medium mr-2">{letra})</span>
+                              <span>{alternativa}</span>
+                              {foiSelecionada && (
+                                <span className="ml-2 text-blue-600 text-sm">(Selecionado)</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {resposta.length === 0 && (
+                          <p className="text-gray-500 italic text-sm">Não respondida</p>
+                        )}
+                      </div>
+                    )}
+
+                    {questao.tipo === 'multipla-escolha' && (
+                      <div className="space-y-2 mt-3">
+                        {questao.alternativas && questao.alternativas.map((alternativa, altIndex) => {
+                          const letra = String.fromCharCode(97 + altIndex);
+                          // Verificar se foi selecionada por letra ou por conteúdo
+                          const foiSelecionada = resposta.includes(letra) || resposta.includes(alternativa);
+
+                          return (
+                            <div
+                              key={altIndex}
+                              className={`p-3 rounded-lg border ${
+                                foiSelecionada
+                                  ? 'bg-blue-50 border-blue-300 font-medium'
+                                  : 'bg-gray-50 border-gray-200'
+                              }`}
+                            >
+                              <span className="font-medium mr-2">{letra})</span>
+                              <span>{alternativa}</span>
+                              {foiSelecionada && (
+                                <span className="ml-2 text-blue-600 text-sm">(Selecionado)</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {resposta.length === 0 && (
+                          <p className="text-gray-500 italic text-sm">Não respondida</p>
+                        )}
+                      </div>
+                    )}
+
+                    {questao.tipo === 'verdadeiro-falso' && (
+                      <div className="bg-blue-50 p-4 rounded-lg border border-blue-200">
+                        <p className="text-sm text-gray-600 font-medium mb-2">Resposta do aluno:</p>
+                        <p className="text-gray-900">
+                          {resposta.length > 0 ? (
+                            <span className="font-medium">
+                              {resposta[0] === 'verdadeiro' ? 'Verdadeiro' : 'Falso'}
+                            </span>
+                          ) : (
+                            <em className="text-gray-500">Não respondida</em>
+                          )}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end gap-3 mt-6 pt-4 border-t">
+              <button
+                onClick={() => {
+                  setModalAvaliacaoAberto(false);
+                  setAlunoAvaliar(null);
+                  setRespostasAvaliar(null);
+                }}
+                className="btn-secondary"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Confirmação */}
       {mostrarConfirmacao && (
